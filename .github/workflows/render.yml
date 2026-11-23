@@ -1,0 +1,102 @@
+name: render
+on:
+  workflow_dispatch:
+    inputs:
+      videos:
+        required: true
+        type: string
+      parts:
+        required: false
+        default: '1'
+        type: string
+      only:
+        required: false
+        default: ''
+        type: string
+      ref:
+        required: false
+        default: main
+        type: string
+permissions:
+  contents: write
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: r${{ github.run_id }}
+        run: gh release create "$TAG" -R "$REPO" --draft --title "$TAG" --notes "sealed output"
+      - id: m
+        env:
+          VIDEOS: ${{ inputs.videos }}
+          PARTS: ${{ inputs.parts }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          echo "matrix=$(jq -cn --arg v "$VIDEOS" --argjson n "$PARTS" --arg o "$ONLY" '($o | split(",") | map(select(length > 0) | tonumber)) as $only | [$v | split(",") | map(select(length > 0))[] as $x | range(0; $n) | select(($only | length) == 0 or (. as $p | $only | index($p) != null)) | {video: $x, part: ., parts: $n}]')" >> "$GITHUB_OUTPUT"
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Mulhimfy/ayahreel-render
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.FARM_DEPLOY_KEY }}
+          persist-credentials: false
+          path: src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: system deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libraqm0 libfribidi0 libcairo2-dev pkg-config > /dev/null
+      - name: python deps
+        run: |
+          pip install -q numpy opencv-python-headless pillow pycairo onnxruntime
+          python -c "from PIL import features; assert features.check('raqm'), 'no raqm'"
+      - name: work
+        working-directory: src
+        env:
+          VIDEO: ${{ matrix.video }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ matrix.parts }}
+        run: |
+          mkdir -p out
+          N="${VIDEO}_p${PART}"
+          set +e
+          if [ "$PARTS" = "1" ]; then
+            python render.py "$VIDEO" --mp4 "out/$N.mp4" > "out/$N.log" 2>&1
+          else
+            python render.py "$VIDEO" --mp4 "out/$N.mp4" --part "$PART/$PARTS" --noaudio > "out/$N.log" 2>&1
+          fi
+          echo $? > "out/$N.rc"
+          echo "exit $(cat "out/$N.rc")"
+      - name: seal
+        if: always()
+        env:
+          KEY: ${{ secrets.FARM_SEAL_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: r${{ github.run_id }}
+          N: ${{ matrix.video }}_p${{ matrix.part }}
+        run: |
+          test -n "$KEY"
+          mkdir -p src/out
+          tar -C src/out -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -out "$N.sealed" -pass env:KEY
+          gh release upload "$TAG" "$N.sealed" -R "$REPO" --clobber
+      - name: result
+        env:
+          N: ${{ matrix.video }}_p${{ matrix.part }}
+        run: test "$(cat "src/out/$N.rc")" = 0

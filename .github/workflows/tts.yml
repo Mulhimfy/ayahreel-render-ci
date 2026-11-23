@@ -1,0 +1,101 @@
+name: tts
+on:
+  workflow_dispatch:
+    inputs:
+      video:
+        required: true
+        type: string
+      voices:
+        required: false
+        default: ''
+        type: string
+      cands:
+        required: false
+        default: ''
+        type: string
+      perform:
+        required: false
+        default: ''
+        type: string
+      qc_from:
+        required: false
+        default: ''
+        type: string
+      ref:
+        required: false
+        default: main
+        type: string
+permissions:
+  contents: write
+jobs:
+  tts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Mulhimfy/ayahreel-render
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.FARM_DEPLOY_KEY }}
+          persist-credentials: false
+          path: src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg > /dev/null
+          pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q chatterbox-tts faster-whisper
+      - name: work
+        working-directory: src
+        env:
+          VIDEO: ${{ inputs.video }}
+          VOICES: ${{ inputs.voices }}
+          CANDS: ${{ inputs.cands }}
+          PERFORM: ${{ inputs.perform }}
+          QC_FROM: ${{ inputs.qc_from }}
+          KEY: ${{ secrets.FARM_SEAL_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p out
+          set +e
+          (
+            set -e
+            if [ -n "$CANDS" ]; then
+              mkdir -p out/cands /tmp/c
+              gh release download "$CANDS" -R "$REPO" -p cands.sealed -D /tmp/c
+              openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in /tmp/c/cands.sealed -pass env:KEY | tar xzf - -C out/cands
+            fi
+            if [ -n "$QC_FROM" ]; then
+              mkdir -p /tmp/prev
+              gh release download "$QC_FROM" -R "$REPO" -p vo.sealed -D /tmp/prev
+              openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in /tmp/prev/vo.sealed -pass env:KEY | tar xzf - -C out ./vo
+              python tools/voice_qc.py "$VIDEO" "out/vo/$VIDEO/perform"
+            elif [ -n "$PERFORM" ]; then
+              python tools/tts_perform.py "$VIDEO" $PERFORM
+              python tools/voice_qc.py "$VIDEO" "out/vo/$VIDEO/perform"
+            else
+              python tools/tts_farm.py "$VIDEO" $VOICES
+              python tools/mos.py "out/vo/$VIDEO" "out/cands/$VIDEO"
+            fi
+          ) > out/tts.log 2>&1
+          echo $? > out/tts.rc
+          echo "exit $(cat out/tts.rc)"
+      - name: seal
+        if: always()
+        env:
+          KEY: ${{ secrets.FARM_SEAL_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: tts${{ github.run_id }}
+        run: |
+          test -n "$KEY"
+          mkdir -p src/out
+          tar -C src/out --exclude=./cands -czf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -out vo.sealed -pass env:KEY
+          gh release create "$TAG" -R "$REPO" --draft --title "$TAG" --notes "sealed output"
+          gh release upload "$TAG" vo.sealed -R "$REPO"
+      - name: result
+        run: test "$(cat src/out/tts.rc)" = 0
