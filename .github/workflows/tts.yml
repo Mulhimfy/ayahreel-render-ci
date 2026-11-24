@@ -44,8 +44,11 @@ jobs:
           python-version: '3.11'
       - name: deps
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg > /dev/null
+          for i in 1 2 3; do   # a runner's apt mirror can hang: time-box it and retry
+            timeout 180 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq ffmpeg > /dev/null && break
+            echo "apt attempt $i failed, retrying"; sleep 10
+          done
+          command -v ffmpeg > /dev/null
           pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
           pip install -q chatterbox-tts faster-whisper
       - name: work
