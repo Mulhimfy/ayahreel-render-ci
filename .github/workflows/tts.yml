@@ -44,9 +44,10 @@ jobs:
           python-version: '3.11'
       - name: deps
         run: |
-          for i in 1 2 3; do   # a runner's apt mirror can hang: time-box it and retry
-            timeout 180 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq ffmpeg > /dev/null && break
-            echo "apt attempt $i failed, retrying"; sleep 10
+          A='-o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=2'
+          for i in 1 2 3 4; do   # a runner's apt mirror can hang: fail fast and retry
+            timeout 75 sudo apt-get $A update -qq && timeout 150 sudo apt-get $A install -y -qq ffmpeg > /dev/null && break
+            echo "apt attempt $i failed, retrying"; sleep 4
           done
           command -v ffmpeg > /dev/null
           pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
