@@ -36,6 +36,22 @@ jobs:
           REPO: ${{ github.repository }}
           TAG: f${{ github.run_id }}
         run: gh release create "$TAG" -R "$REPO" --draft --title "$TAG" --notes "sealed output"
+      - name: blender cache (warm once per run)
+        id: bc
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-4.5.17-linux-x64
+      - name: get blender
+        if: steps.bc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/blender
+          F=Blender4.5/blender-4.5.17-linux-x64.tar.xz
+          for u in https://mirrors.ocf.berkeley.edu/blender/release https://mirror.clarkson.edu/blender/release https://ftp.halifax.rwth-aachen.de/blender/release https://ftp.nluug.nl/pub/graphics/blender/release https://download.blender.org/release; do
+            curl -sSfL --retry 2 --max-time 300 "$u/$F" | tar -xJ -C ~/blender --strip-components=1 && break
+            echo "mirror failed: $u"; rm -rf ~/blender/*; sleep 2
+          done
+          test -x ~/blender/blender
       - id: m
         env:
           JOBS: ${{ inputs.jobs }}
@@ -60,7 +76,7 @@ jobs:
           path: src
       - name: blender cache
         id: bc
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/blender
           key: blender-4.5.17-linux-x64
@@ -68,9 +84,10 @@ jobs:
         if: steps.bc.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/blender
-          for i in 1 2 3; do
-            curl -sSfL --retry 3 https://download.blender.org/release/Blender4.5/blender-4.5.17-linux-x64.tar.xz | tar -xJ -C ~/blender --strip-components=1 && break
-            echo "download attempt $i failed"; sleep 5
+          F=Blender4.5/blender-4.5.17-linux-x64.tar.xz
+          for u in https://mirrors.ocf.berkeley.edu/blender/release https://mirror.clarkson.edu/blender/release https://ftp.halifax.rwth-aachen.de/blender/release https://ftp.nluug.nl/pub/graphics/blender/release https://download.blender.org/release; do
+            curl -sSfL --retry 2 --max-time 300 "$u/$F" | tar -xJ -C ~/blender --strip-components=1 && break
+            echo "mirror failed: $u"; rm -rf ~/blender/*; sleep 2
           done
           test -x ~/blender/blender
       - name: asset cache
