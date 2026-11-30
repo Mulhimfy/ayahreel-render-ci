@@ -18,6 +18,11 @@ on:
         required: false
         default: ''
         type: string
+      par:
+        description: 'max parallel jobs for this run'
+        required: false
+        default: '20'
+        type: string
       ref:
         required: false
         default: main
@@ -63,7 +68,7 @@ jobs:
     timeout-minutes: 340
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: ${{ fromJson(inputs.par) }}
       matrix:
         include: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
