@@ -18,6 +18,11 @@ on:
         required: false
         default: '2 0.45 0.4'
         type: string
+      score_from:
+        description: 'optional: tag of an earlier film-tts release; only score its voices with UTMOS'
+        required: false
+        default: ''
+        type: string
       ref:
         required: false
         default: main
@@ -66,7 +71,25 @@ jobs:
           sudo apt-get install -y -qq ffmpeg > /dev/null
           pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
           pip install -q chatterbox-tts faster-whisper
+      - name: score only
+        if: ${{ inputs.score_from != '' }}
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.score_from }}
+          KEY: ${{ secrets.FARM_SEAL_KEY }}
+        run: |
+          mkdir -p prev out
+          gh release download "$TAG" -R "$REPO" -p '*.sealed' -D prev
+          for f in prev/*.sealed; do openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$f" -pass env:KEY | tar -xz -C prev; done
+          set +e
+          python tools/vo_score.py prev/vo > "out/vo_${{ matrix.voice }}.log" 2>&1
+          echo $? > "out/vo_${{ matrix.voice }}.rc"
+          cp prev/vo/scores.json out/ 2>/dev/null
+          rm -rf prev
       - name: work
+        if: ${{ inputs.score_from == '' }}
         working-directory: src
         env:
           VOICE: ${{ matrix.voice }}
