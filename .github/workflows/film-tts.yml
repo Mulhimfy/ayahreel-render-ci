@@ -39,7 +39,8 @@ jobs:
       - id: m
         env:
           V: ${{ inputs.voices }}
-        run: echo "matrix=$(jq -cn --arg v "$V" '[$v | split(",") | map(select(length > 0))[] | {voice: .}]')" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "matrix=$(jq -cn --arg v "$V" '[$v | split(",") | map(select(length > 0))[] | {voice: .}]')" >> "$GITHUB_OUTPUT"
   tts:
     needs: plan
     runs-on: ubuntu-latest
