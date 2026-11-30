@@ -1,0 +1,96 @@
+name: film-tts
+# Narration takes (Chatterbox, MIT) for the short film, one job per narrator voice. Source = private
+# Mulhimfy/buried-film (read-only deploy key); outputs + logs sealed with FARM_SEAL_KEY into a DRAFT release.
+on:
+  workflow_dispatch:
+    inputs:
+      voices:
+        description: 'comma list of narrator refs (assets/vo/<ref>.wav)'
+        required: true
+        type: string
+      mvoice:
+        description: 'second voice ref (speaker M)'
+        required: false
+        default: ref_am_roger10
+        type: string
+      args:
+        description: 'takes ex cfg only (e.g. "2 0.45 0.4" or "3 0.5 0.35 L01,L02")'
+        required: false
+        default: '2 0.45 0.4'
+        type: string
+      ref:
+        required: false
+        default: main
+        type: string
+permissions:
+  contents: write
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: t${{ github.run_id }}
+        run: gh release create "$TAG" -R "$REPO" --draft --title "$TAG" --notes "sealed output"
+      - id: m
+        env:
+          V: ${{ inputs.voices }}
+        run: echo "matrix=$(jq -cn --arg v "$V" '[$v | split(",") | map(select(length > 0))[] | {voice: .}]')" >> "$GITHUB_OUTPUT"
+  tts:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Mulhimfy/buried-film
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.FILM_DEPLOY_KEY }}
+          persist-credentials: false
+          path: src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps (CPU torch first, so chatterbox does not pull CUDA wheels)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg > /dev/null
+          pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q chatterbox-tts faster-whisper
+      - name: work
+        working-directory: src
+        env:
+          VOICE: ${{ matrix.voice }}
+          MV: ${{ inputs.mvoice }}
+          ARGS: ${{ inputs.args }}
+        run: |
+          mkdir -p out/vo
+          set +e
+          python tools/tts.py "out/vo/$VOICE" "$VOICE" "$MV" $ARGS > "out/vo_$VOICE.log" 2>&1
+          echo $? > "out/vo_$VOICE.rc"
+          echo "exit $(cat "out/vo_$VOICE.rc")"
+      - name: seal
+        if: always()
+        env:
+          KEY: ${{ secrets.FARM_SEAL_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: t${{ github.run_id }}
+          N: vo_${{ matrix.voice }}
+        run: |
+          test -n "$KEY"
+          mkdir -p src/out
+          tar -C src/out -czf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -out "$N.sealed" -pass env:KEY
+          gh release upload "$TAG" "$N.sealed" -R "$REPO" --clobber
+      - name: result
+        env:
+          N: vo_${{ matrix.voice }}
+        run: test "$(cat "src/out/$N.rc")" = 0

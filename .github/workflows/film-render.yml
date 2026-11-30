@@ -1,0 +1,122 @@
+name: film-render
+# Blender (Cycles, CPU) frames for the short film. Source = private Mulhimfy/buried-film (read-only deploy key);
+# every output (frames video, stills, logs, return codes) is sealed with FARM_SEAL_KEY into a DRAFT release.
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: 'comma list of shot:first-last (e.g. s01:1-48,s01:49-96,s02:1-60)'
+        required: true
+        type: string
+      quality:
+        description: 'preview | final | still (still renders only the first frame of each range as PNG)'
+        required: false
+        default: preview
+        type: string
+      extra:
+        description: 'extra args for render_shot.py (e.g. --samples 64 --res 1280x536)'
+        required: false
+        default: ''
+        type: string
+      ref:
+        required: false
+        default: main
+        type: string
+permissions:
+  contents: write
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: f${{ github.run_id }}
+        run: gh release create "$TAG" -R "$REPO" --draft --title "$TAG" --notes "sealed output"
+      - id: m
+        env:
+          JOBS: ${{ inputs.jobs }}
+        run: |
+          echo "matrix=$(jq -cn --arg j "$JOBS" '[$j | split(",") | map(select(length > 0))[] | split(":") | {shot: .[0], range: .[1]}]')" >> "$GITHUB_OUTPUT"
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Mulhimfy/buried-film
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.FILM_DEPLOY_KEY }}
+          persist-credentials: false
+          path: src
+      - name: blender cache
+        id: bc
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-4.5.17-linux-x64
+      - name: get blender
+        if: steps.bc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/blender
+          for i in 1 2 3; do
+            curl -sSfL --retry 3 https://download.blender.org/release/Blender4.5/blender-4.5.17-linux-x64.tar.xz | tar -xJ -C ~/blender --strip-components=1 && break
+            echo "download attempt $i failed"; sleep 5
+          done
+          test -x ~/blender/blender
+      - name: asset cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/film
+          key: film-assets-v1-${{ hashFiles('src/blender/assets.json') }}
+          restore-keys: film-assets-v1-
+      - name: system deps
+        run: |
+          A='-o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=2'
+          for i in 1 2 3 4; do
+            timeout 75 sudo apt-get $A update -qq && timeout 150 sudo apt-get $A install -y -qq ffmpeg libxi6 libxkbcommon0 libsm6 libgl1 libegl1 > /dev/null && break
+            echo "apt attempt $i failed, retrying"; sleep 4
+          done
+          command -v ffmpeg > /dev/null
+          nproc; free -m
+      - name: work
+        working-directory: src
+        env:
+          SHOT: ${{ matrix.shot }}
+          RANGE: ${{ matrix.range }}
+          QUALITY: ${{ inputs.quality }}
+          EXTRA: ${{ inputs.extra }}
+        run: |
+          mkdir -p out
+          N="${SHOT}_${RANGE}"
+          set +e
+          bash tools/farm_job.sh "$SHOT" "$RANGE" "$QUALITY" "$EXTRA" > "out/$N.log" 2>&1
+          echo $? > "out/$N.rc"
+          echo "exit $(cat "out/$N.rc")"
+      - name: seal
+        if: always()
+        env:
+          KEY: ${{ secrets.FARM_SEAL_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: f${{ github.run_id }}
+          N: ${{ matrix.shot }}_${{ matrix.range }}
+        run: |
+          test -n "$KEY"
+          mkdir -p src/out
+          rm -rf src/out/frames
+          tar -C src/out -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -out "$N.sealed" -pass env:KEY
+          gh release upload "$TAG" "$N.sealed" -R "$REPO" --clobber
+      - name: result
+        env:
+          N: ${{ matrix.shot }}_${{ matrix.range }}
+        run: test "$(cat "src/out/$N.rc")" = 0
