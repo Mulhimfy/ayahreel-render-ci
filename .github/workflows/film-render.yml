@@ -103,10 +103,15 @@ jobs:
           restore-keys: film-assets-v1-
       - name: system deps
         run: |
-          A='-o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=2'
-          for i in 1 2 3 4; do
-            timeout 75 sudo apt-get $A update -qq && timeout 150 sudo apt-get $A install -y -qq ffmpeg libxi6 libxkbcommon0 libsm6 libgl1 libegl1 > /dev/null && break
-            echo "apt attempt $i failed, retrying"; sleep 4
+          A='-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=3'
+          P='ffmpeg libxi6 libxkbcommon0 libsm6 libgl1 libegl1'
+          sudo rm -f /var/lib/man-db/auto-update   # skip the slow man-db trigger
+          for i in 1 2 3 4 5; do
+            # only the download is time-boxed: killing a download is safe, killing dpkg mid-install breaks apt
+            sudo dpkg --configure -a > /dev/null 2>&1 || true
+            timeout 90 sudo apt-get $A update -qq && timeout 300 sudo apt-get $A install -y -qq --download-only $P > /dev/null \
+              && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-download $P > /dev/null && break
+            echo "apt attempt $i failed, retrying"; sleep 5
           done
           command -v ffmpeg > /dev/null
           nproc; free -m
