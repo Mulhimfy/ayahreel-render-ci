@@ -1,0 +1,127 @@
+name: film-cut
+# Assembles finished film-render chunks into a video (picture, type, sound) with a sealed kit. Inputs and
+# outputs are sealed; nothing readable is uploaded or printed.
+on:
+  workflow_dispatch:
+    inputs:
+      cuts:
+        description: 'comma list of video:chunk-run[+run] (e.g. x01:123,x04:456+789)'
+        required: true
+        type: string
+      kit:
+        description: 'draft release tag holding kit.sealed'
+        required: false
+        default: kit-signs
+        type: string
+      args:
+        description: 'extra args for the cut script'
+        required: false
+        default: ''
+        type: string
+      ref:
+        required: false
+        default: signs
+        type: string
+permissions:
+  contents: write
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: f${{ github.run_id }}
+        run: gh release create "$TAG" -R "$REPO" --draft --title "$TAG" --notes "sealed output"
+      - id: m
+        env:
+          CUTS: ${{ inputs.cuts }}
+        run: |
+          echo "matrix=$(jq -cn --arg c "$CUTS" '[$c | split(",") | map(select(length > 0))[] | split(":") | {video: .[0], runs: .[1]}]')" >> "$GITHUB_OUTPUT"
+  cut:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Mulhimfy/buried-film
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.FILM_DEPLOY_KEY }}
+          persist-credentials: false
+          path: src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: system deps
+        run: |
+          A='-o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=2'
+          for i in 1 2 3 4; do
+            timeout 75 sudo apt-get $A update -qq && timeout 150 sudo apt-get $A install -y -qq ffmpeg libraqm0 libfribidi0 libcairo2-dev pkg-config > /dev/null && break
+            echo "apt attempt $i failed, retrying"; sleep 4
+          done
+          command -v ffmpeg > /dev/null
+      - name: python deps
+        run: |
+          pip install -q numpy opencv-python-headless pillow pycairo
+          python -c "from PIL import features; assert features.check('raqm'), 'no raqm'"
+      - name: inputs
+        env:
+          KEY: ${{ secrets.FARM_SEAL_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          KIT: ${{ inputs.kit }}
+          RUNS: ${{ matrix.runs }}
+          VIDEO: ${{ matrix.video }}
+        run: |
+          test -n "$KEY"
+          mkdir -p ~/kit ~/chunks ~/dl
+          gh release download "$KIT" -R "$REPO" -D ~/dl -p kit.sealed
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in ~/dl/kit.sealed -pass env:KEY | tar -C ~/kit -xf -
+          for r in ${RUNS//+/ }; do
+            mkdir -p ~/dl/$r
+            gh release download "f$r" -R "$REPO" -D ~/dl/$r -p "${VIDEO}_*.sealed"
+            for f in ~/dl/$r/*.sealed; do
+              openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$f" -pass env:KEY | tar -C ~/chunks -xf - --wildcards '*.mkv' || echo "no chunk in $(basename "$f")"
+            done
+          done
+          rm -rf ~/dl
+          echo "chunks: $(ls ~/chunks | wc -l)"
+          nproc; free -m
+      - name: work
+        working-directory: src
+        env:
+          VIDEO: ${{ matrix.video }}
+          ARGS: ${{ inputs.args }}
+        run: |
+          mkdir -p out
+          export SIGNS_HSROOT=~/kit/hsroot SIGNS_RECIT=~/kit/recit SIGNS_DL=~/kit/dl SIGNS_VO=~/kit/vo SIGNS_TMP="$RUNNER_TEMP" SIGNS_X264_THREADS=3
+          set +e
+          python "tools/${VIDEO}_cut.py" ~/chunks "out/${VIDEO}.mp4" $ARGS > "out/cut_${VIDEO}.log" 2>&1
+          echo $? > "out/cut_${VIDEO}.rc"
+          rm -f out/*.v.mp4
+          echo "exit $(cat "out/cut_${VIDEO}.rc")"
+      - name: seal
+        if: always()
+        env:
+          KEY: ${{ secrets.FARM_SEAL_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: f${{ github.run_id }}
+          N: cut_${{ matrix.video }}
+        run: |
+          test -n "$KEY"
+          mkdir -p src/out
+          tar -C src/out -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -out "$N.sealed" -pass env:KEY
+          gh release upload "$TAG" "$N.sealed" -R "$REPO" --clobber
+      - name: result
+        env:
+          N: cut_${{ matrix.video }}
+        run: test "$(cat "src/out/$N.rc")" = 0
