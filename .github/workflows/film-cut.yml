@@ -18,6 +18,11 @@ on:
         required: false
         default: ''
         type: string
+      pattern:
+        description: 'chunk asset glob (default <video>_*.sealed)'
+        required: false
+        default: ''
+        type: string
       ref:
         required: false
         default: signs
@@ -85,6 +90,7 @@ jobs:
           KIT: ${{ inputs.kit }}
           RUNS: ${{ matrix.runs }}
           VIDEO: ${{ matrix.video }}
+          PAT: ${{ inputs.pattern }}
         run: |
           test -n "$KEY"
           mkdir -p ~/kit ~/chunks ~/dl
@@ -92,7 +98,7 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in ~/dl/kit.sealed -pass env:KEY | tar -C ~/kit -xf -
           for r in ${RUNS//+/ }; do
             mkdir -p ~/dl/$r
-            gh release download "f$r" -R "$REPO" -D ~/dl/$r -p "${VIDEO}_*.sealed"
+            gh release download "f$r" -R "$REPO" -D ~/dl/$r -p "${PAT:-${VIDEO}_*.sealed}"
             for f in ~/dl/$r/*.sealed; do
               openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$f" -pass env:KEY | tar -C ~/chunks -xf - --wildcards '*.mkv' || echo "no chunk in $(basename "$f")"
             done
