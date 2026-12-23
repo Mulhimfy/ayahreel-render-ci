@@ -1,0 +1,57 @@
+name: film-live
+# A warm test machine: waits for small jobs pushed to the private film repo (branch live-<name>), runs them, seals the result
+# into a DRAFT release live-<name>. Nothing about the work is printed here.
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        required: true
+        type: string
+      minutes:
+        required: false
+        default: '330'
+        type: string
+permissions:
+  contents: write
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: deps
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          for i in 1 2 3 4; do
+            timeout 90 sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg libgl1 libegl1 libgl1-mesa-dri libegl-mesa0 > /dev/null && break
+            sleep 5
+          done
+          pip install -q --break-system-packages numpy scipy opencv-python-headless pillow moderngl glcontext soundfile pyloudnorm > /dev/null 2>&1
+      - name: work
+        env:
+          DEPLOY: ${{ secrets.FILM_DEPLOY_KEY }}
+          KEY: ${{ secrets.FARM_SEAL_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NAME: ${{ inputs.name }}
+          MIN: ${{ inputs.minutes }}
+        run: |
+          umask 077
+          printf '%s\n' "$DEPLOY" > "$RUNNER_TEMP/k"
+          mkdir -p ~/.ssh && ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/k -o IdentitiesOnly=yes"
+          URL=git@github.com:Mulhimfy/buried-film.git; B=refs/heads/live-$NAME; T=live-$NAME
+          git init -q w && cd w && git remote add origin $URL
+          END=$(( $(date +%s) + MIN * 60 )); LAST=$(git ls-remote origin $B | cut -f1)
+          echo '{}' > /tmp/ready && gh release upload $T /tmp/ready -R "$REPO" --clobber > /dev/null 2>&1
+          while [ $(date +%s) -lt $END ]; do
+            S=$(git ls-remote origin $B 2>/dev/null | cut -f1)
+            if [ -n "$S" ] && [ "$S" != "$LAST" ]; then
+              LAST=$S
+              git fetch -q --depth 1 origin "$S" > /dev/null 2>&1 && git checkout -q -f "$S" > /dev/null 2>&1 && git clean -fdq -e keep > /dev/null 2>&1
+              ID=$(cat live.id); rm -rf out && mkdir -p out keep
+              ( unset DEPLOY KEY GH_TOKEN; timeout "$(cat live.max)" bash live.cmd > out/log.txt 2>&1; echo $? > out/rc )
+              tar -cf - out | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -out "/tmp/$ID.sealed" -pass env:KEY
+              gh release upload $T "/tmp/$ID.sealed" -R "$REPO" --clobber > /dev/null 2>&1 && echo "done $ID"
+              rm -f "/tmp/$ID.sealed"
+            else sleep 2; fi
+          done
