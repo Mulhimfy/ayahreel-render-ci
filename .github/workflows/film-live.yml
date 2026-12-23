@@ -41,7 +41,7 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/k -o IdentitiesOnly=yes"
           URL=git@github.com:Mulhimfy/buried-film.git; B=refs/heads/live-$NAME; T=live-$NAME
           git init -q w && cd w && git remote add origin $URL
-          END=$(( $(date +%s) + MIN * 60 )); LAST=$(git ls-remote origin $B | cut -f1)
+          END=$(( $(date +%s) + MIN * 60 )); LAST=
           echo '{}' > /tmp/ready && gh release upload $T /tmp/ready -R "$REPO" --clobber > /dev/null 2>&1
           while [ $(date +%s) -lt $END ]; do
             S=$(git ls-remote origin $B 2>/dev/null | cut -f1)
