@@ -35,6 +35,7 @@ jobs:
           NAME: ${{ inputs.name }}
           MIN: ${{ inputs.minutes }}
         run: |
+          set +e                                            # one network hiccup must not end the machine
           umask 077
           printf '%s\n' "$DEPLOY" > "$RUNNER_TEMP/k"
           mkdir -p ~/.ssh && ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts 2>/dev/null
@@ -46,12 +47,12 @@ jobs:
           while [ $(date +%s) -lt $END ]; do
             S=$(git ls-remote origin $B 2>/dev/null | cut -f1)
             if [ -n "$S" ] && [ "$S" != "$LAST" ]; then
-              LAST=$S
-              git fetch -q --depth 1 origin "$S" > /dev/null 2>&1 && git checkout -q -f "$S" > /dev/null 2>&1 && git clean -fdq -e keep > /dev/null 2>&1
+              { git fetch -q --depth 1 origin "$S" && git checkout -q -f "$S"; } > /dev/null 2>&1 || { sleep 3; continue; }
+              LAST=$S; git clean -fdq -e keep > /dev/null 2>&1
               ID=$(cat live.id); rm -rf out && mkdir -p out keep
               ( unset DEPLOY KEY GH_TOKEN; timeout "$(cat live.max)" bash live.cmd > out/log.txt 2>&1; echo $? > out/rc )
               tar -cf - out | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -out "/tmp/$ID.sealed" -pass env:KEY
-              gh release upload $T "/tmp/$ID.sealed" -R "$REPO" --clobber > /dev/null 2>&1 && echo "done $ID"
+              for k in 1 2 3 4 5; do gh release upload $T "/tmp/$ID.sealed" -R "$REPO" --clobber > /dev/null 2>&1 && { echo "done $ID"; break; }; sleep 4; done
               rm -f "/tmp/$ID.sealed"
             else sleep 2; fi
           done
