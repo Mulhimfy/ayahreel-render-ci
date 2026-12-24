@@ -27,6 +27,11 @@ on:
         required: false
         default: signs
         type: string
+      extract:
+        description: 'which files to take out of the chunks'
+        required: false
+        default: '*.mkv'
+        type: string
 permissions:
   contents: write
 jobs:
@@ -91,6 +96,7 @@ jobs:
           RUNS: ${{ matrix.runs }}
           VIDEO: ${{ matrix.video }}
           PAT: ${{ inputs.pattern }}
+          EXT: ${{ inputs.extract }}
         run: |
           test -n "$KEY"
           mkdir -p ~/kit ~/chunks ~/dl
@@ -100,7 +106,7 @@ jobs:
             mkdir -p ~/dl/$r
             gh release download "f$r" -R "$REPO" -D ~/dl/$r -p "${PAT:-${VIDEO}_*.sealed}"
             for f in ~/dl/$r/*.sealed; do
-              openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$f" -pass env:KEY | tar -C ~/chunks -xf - --wildcards '*.mkv' || echo "no chunk in $(basename "$f")"
+              openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$f" -pass env:KEY | tar -C ~/chunks -xf - --wildcards "${EXT:-*.mkv}" || echo "no chunk in $(basename "$f")"
             done
           done
           rm -rf ~/dl
