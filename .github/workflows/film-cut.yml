@@ -107,6 +107,7 @@ jobs:
             gh release download "f$r" -R "$REPO" -D ~/dl/$r -p "${PAT:-${VIDEO}_*.sealed}"
             for f in ~/dl/$r/*.sealed; do
               openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$f" -pass env:KEY | tar -C ~/chunks -xf - --wildcards "${EXT:-*.mkv}" || echo "no chunk in $(basename "$f")"
+              rm -f "$f"                      # room for long films: a sealed piece goes as soon as it is open
             done
           done
           rm -rf ~/dl
